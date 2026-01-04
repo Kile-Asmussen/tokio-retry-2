@@ -169,12 +169,12 @@
 mod action;
 mod condition;
 pub(crate) mod error;
+mod fn_traits;
 mod future;
 mod notify;
 /// Assorted retry strategies including fixed interval and exponential back-off.
 pub mod strategy;
 
-pub use action::Action;
-pub use condition::Condition;
-pub use error::{Error as RetryError, MapErr};
-pub use future::{Retry, RetryIf};
+pub use error::{MapErr, RetryError};
+pub use fn_traits::{Action, Condition, Notify};
+pub use future::{retry::Retry, retry_if::RetryIf};

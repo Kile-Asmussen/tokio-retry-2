@@ -7,7 +7,7 @@ const PERMANENT_ERROR: &str = "permanent error";
 ///
 /// Based on the two possible values, the operation
 /// may be retried.
-pub enum Error<E> {
+pub enum RetryError<E> {
     /// `Permanent` means that it's impossible to execute the operation
     /// successfully. This error is an early return from the retry operation.
     Permanent(E),
@@ -21,21 +21,21 @@ pub enum Error<E> {
     },
 }
 
-impl<E> Error<E> {
+impl<E> RetryError<E> {
     // Creates an permanent error.
     pub fn permanent(err: E) -> Self {
-        Error::Permanent(err)
+        RetryError::Permanent(err)
     }
 
     // Creates a Result::Err container with an permanent error.
     pub fn to_permanent<T>(err: E) -> Result<T, Self> {
-        Err(Error::Permanent(err))
+        Err(RetryError::Permanent(err))
     }
 
     // Creates an transient error which is retried according to the defined strategy
     // policy.
     pub fn transient(err: E) -> Self {
-        Error::Transient {
+        RetryError::Transient {
             err,
             retry_after: None,
         }
@@ -44,7 +44,7 @@ impl<E> Error<E> {
     // Creates a Result::Err container with an transient error which
     // is retried according to the defined strategy policy.
     pub fn to_transient<T>(err: E) -> Result<T, Self> {
-        Err(Error::Transient {
+        Err(RetryError::Transient {
             err,
             retry_after: None,
         })
@@ -54,7 +54,7 @@ impl<E> Error<E> {
     /// is retried after the specified duration.
     /// Useful for handling rate limits like a HTTP 429 response.
     pub fn to_retry_after<T>(err: E, duration: Duration) -> Result<T, Self> {
-        Err(Error::Transient {
+        Err(RetryError::Transient {
             err,
             retry_after: Some(duration),
         })
@@ -63,21 +63,21 @@ impl<E> Error<E> {
     /// Creates a transient error which is retried after the specified duration.
     /// Useful for handling rate limits like a HTTP 429 response.
     pub fn retry_after(err: E, duration: Duration) -> Self {
-        Error::Transient {
+        RetryError::Transient {
             err,
             retry_after: Some(duration),
         }
     }
 }
 
-impl<E> fmt::Display for Error<E>
+impl<E> fmt::Display for RetryError<E>
 where
     E: fmt::Display,
 {
     fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
         match *self {
-            Error::Permanent(ref err)
-            | Error::Transient {
+            RetryError::Permanent(ref err)
+            | RetryError::Transient {
                 ref err,
                 retry_after: _,
             } => err.fmt(f),
@@ -85,14 +85,14 @@ where
     }
 }
 
-impl<E> fmt::Debug for Error<E>
+impl<E> fmt::Debug for RetryError<E>
 where
     E: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
         let (name, err) = match *self {
-            Error::Permanent(ref err) => ("Permanent", err as &dyn fmt::Debug),
-            Error::Transient {
+            RetryError::Permanent(ref err) => ("Permanent", err as &dyn fmt::Debug),
+            RetryError::Transient {
                 ref err,
                 retry_after: _,
             } => ("Transient", err as &dyn fmt::Debug),
@@ -101,21 +101,21 @@ where
     }
 }
 
-impl<E> error::Error for Error<E>
+impl<E> error::Error for RetryError<E>
 where
     E: error::Error,
 {
     fn description(&self) -> &str {
         match *self {
-            Error::Permanent(_) => PERMANENT_ERROR,
-            Error::Transient { .. } => TRANSIENT_ERROR,
+            RetryError::Permanent(_) => PERMANENT_ERROR,
+            RetryError::Transient { .. } => TRANSIENT_ERROR,
         }
     }
 
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match *self {
-            Error::Permanent(ref err)
-            | Error::Transient {
+            RetryError::Permanent(ref err)
+            | RetryError::Transient {
                 ref err,
                 retry_after: _,
             } => err.source(),
@@ -130,28 +130,30 @@ where
 /// By default all errors are transient. Permanent errors can
 /// be constructed explicitly. This implementation is for making
 /// the question mark operator (?) and the `try!` macro to work.
-impl<E> From<E> for Error<E> {
-    fn from(err: E) -> Error<E> {
-        Error::Transient {
+impl<E> From<E> for RetryError<E> {
+    fn from(err: E) -> RetryError<E> {
+        RetryError::Transient {
             err,
             retry_after: None,
         }
     }
 }
 
-impl<E> PartialEq for Error<E>
+impl<E> PartialEq for RetryError<E>
 where
     E: PartialEq,
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Error::Permanent(self_err), Error::Permanent(other_err)) => self_err == other_err,
+            (RetryError::Permanent(self_err), RetryError::Permanent(other_err)) => {
+                self_err == other_err
+            }
             (
-                Error::Transient {
+                RetryError::Transient {
                     err: self_err,
                     retry_after: self_retry_after,
                 },
-                Error::Transient {
+                RetryError::Transient {
                     err: other_err,
                     retry_after: other_retry_after,
                 },
@@ -165,12 +167,12 @@ where
 #[derive(Debug, PartialEq)]
 pub enum RetryResult<T, E> {
     Ok(T),
-    Err(Error<E>),
+    Err(RetryError<E>),
 }
 
 #[cfg(feature = "implicit_results")]
-impl<T, E> From<Result<T, Error<E>>> for RetryResult<T, E> {
-    fn from(r: Result<T, Error<E>>) -> RetryResult<T, E> {
+impl<T, E> From<Result<T, RetryError<E>>> for RetryResult<T, E> {
+    fn from(r: Result<T, RetryError<E>>) -> RetryResult<T, E> {
         match r {
             Ok(t) => Self::Ok(t),
             Err(e) => Self::Err(e),
@@ -186,7 +188,7 @@ impl<T, E> From<Result<T, E>> for RetryResult<T, E> {
 }
 
 #[cfg(feature = "implicit_results")]
-impl<T, E> From<RetryResult<T, E>> for Result<T, Error<E>> {
+impl<T, E> From<RetryResult<T, E>> for Result<T, RetryError<E>> {
     fn from(value: RetryResult<T, E>) -> Self {
         match value {
             RetryResult::Ok(t) => Ok(t),
@@ -196,7 +198,7 @@ impl<T, E> From<RetryResult<T, E>> for Result<T, Error<E>> {
 }
 
 #[cfg(feature = "implicit_results")]
-impl<T: PartialEq, E: PartialEq> PartialEq<RetryResult<T, E>> for Result<T, Error<E>> {
+impl<T: PartialEq, E: PartialEq> PartialEq<RetryResult<T, E>> for Result<T, RetryError<E>> {
     fn eq(&self, other: &RetryResult<T, E>) -> bool {
         match (self, other) {
             (Ok(self_t), RetryResult::Ok(other_t)) => self_t == other_t,
@@ -211,7 +213,7 @@ impl<T> From<Option<T>> for RetryResult<T, String> {
     fn from(r: Option<T>) -> RetryResult<T, String> {
         match r {
             Some(t) => Self::Ok(t),
-            None => Self::Err(Error::Transient {
+            None => Self::Err(RetryError::Transient {
                 err: String::from(TRANSIENT_ERROR),
                 retry_after: None,
             }),
@@ -220,24 +222,24 @@ impl<T> From<Option<T>> for RetryResult<T, String> {
 }
 
 pub trait MapErr<T, E> {
-    fn map_transient_err(self) -> Result<T, Error<E>>;
-    fn map_permanent_err(self) -> Result<T, Error<E>>;
+    fn map_transient_err(self) -> Result<T, RetryError<E>>;
+    fn map_permanent_err(self) -> Result<T, RetryError<E>>;
 }
 
 impl<T, E> MapErr<T, E> for Result<T, E> {
     #[inline]
-    fn map_transient_err(self) -> Result<T, Error<E>> {
+    fn map_transient_err(self) -> Result<T, RetryError<E>> {
         match self {
             Ok(t) => Ok(t),
-            Err(e) => Err(Error::transient(e)),
+            Err(e) => Err(RetryError::transient(e)),
         }
     }
 
     #[inline]
-    fn map_permanent_err(self) -> Result<T, Error<E>> {
+    fn map_permanent_err(self) -> Result<T, RetryError<E>> {
         match self {
             Ok(t) => Ok(t),
-            Err(e) => Err(Error::permanent(e)),
+            Err(e) => Err(RetryError::permanent(e)),
         }
     }
 }
@@ -250,16 +252,16 @@ mod test {
 
     #[test]
     fn create_permanent_error() {
-        let e = Error::permanent("err");
-        assert_eq!(e, Error::Permanent("err"));
+        let e = RetryError::permanent("err");
+        assert_eq!(e, RetryError::Permanent("err"));
     }
 
     #[test]
     fn create_transient_error() {
-        let e = Error::transient("err");
+        let e = RetryError::transient("err");
         assert_eq!(
             e,
-            Error::Transient {
+            RetryError::Transient {
                 err: "err",
                 retry_after: None
             }
@@ -269,10 +271,10 @@ mod test {
     #[test]
     fn create_transient_error_with_retry_after() {
         let retry_after = Duration::from_secs(42);
-        let e = Error::retry_after("err", retry_after);
+        let e = RetryError::retry_after("err", retry_after);
         assert_eq!(
             e,
-            Error::Transient {
+            RetryError::Transient {
                 err: "err",
                 retry_after: Some(retry_after),
             }
@@ -281,16 +283,16 @@ mod test {
 
     #[test]
     fn map_transient_keeps_ok() {
-        let result: Result<i32, Error<()>> = Ok(42).map_transient_err();
+        let result: Result<i32, RetryError<()>> = Ok(42).map_transient_err();
         assert_eq!(result, Ok(42));
     }
 
     #[test]
     fn map_transient_maps_err() {
-        let result: Result<(), Error<&str>> = Err("err").map_transient_err();
+        let result: Result<(), RetryError<&str>> = Err("err").map_transient_err();
         assert_eq!(
             result,
-            Err::<(), Error<&str>>(Error::Transient {
+            Err::<(), RetryError<&str>>(RetryError::Transient {
                 err: "err",
                 retry_after: None
             })
@@ -299,26 +301,26 @@ mod test {
 
     #[test]
     fn map_permanent_keeps_ok() {
-        let result: Result<i32, Error<()>> = Ok(42).map_permanent_err();
+        let result: Result<i32, RetryError<()>> = Ok(42).map_permanent_err();
         assert_eq!(result, Ok(42));
     }
 
     #[test]
     fn map_permanent_maps_err() {
-        let result: Result<(), Error<&str>> = Err("err").map_permanent_err();
-        assert_eq!(result, Err(Error::Permanent("err")));
+        let result: Result<(), RetryError<&str>> = Err("err").map_permanent_err();
+        assert_eq!(result, Err(RetryError::Permanent("err")));
     }
 
     #[test]
     fn fmt_permanent_error() {
-        let error = Error::Permanent(PERMANENT_ERROR);
+        let error = RetryError::Permanent(PERMANENT_ERROR);
         let formatted = format!("{error}");
         assert_eq!(formatted, PERMANENT_ERROR);
     }
 
     #[test]
     fn fmt_transient_error() {
-        let error = Error::Transient {
+        let error = RetryError::Transient {
             err: TRANSIENT_ERROR,
             retry_after: None,
         };
@@ -328,14 +330,14 @@ mod test {
 
     #[test]
     fn debug_permanent_error() {
-        let error = Error::Permanent(PERMANENT_ERROR);
+        let error = RetryError::Permanent(PERMANENT_ERROR);
         let debug = format!("{error:?}");
         assert_eq!(debug, "Permanent(\"permanent error\")");
     }
 
     #[test]
     fn debug_transient_error() {
-        let error = Error::Transient {
+        let error = RetryError::Transient {
             err: TRANSIENT_ERROR,
             retry_after: None,
         };
@@ -345,38 +347,39 @@ mod test {
 
     #[test]
     fn description_permanent_error() {
-        let error = Error::permanent(MyError(PERMANENT_ERROR));
+        let error = RetryError::permanent(MyError(PERMANENT_ERROR));
         assert_eq!(error.description(), PERMANENT_ERROR);
     }
 
     #[test]
     fn description_transient_error() {
-        let error = Error::transient(MyError(TRANSIENT_ERROR));
+        let error = RetryError::transient(MyError(TRANSIENT_ERROR));
         assert_eq!(error.description(), TRANSIENT_ERROR);
     }
 
     #[test]
     fn source_permanent_error() {
-        let error: Result<(), Error<MyError>> =
-            Error::to_retry_after(MyError(TRANSIENT_ERROR), std::time::Duration::from_secs(1));
+        let error: Result<(), RetryError<MyError>> =
+            RetryError::to_retry_after(MyError(TRANSIENT_ERROR), std::time::Duration::from_secs(1));
         assert!(error.unwrap_err().source().is_none());
     }
 
     #[test]
     fn source_transient_error() {
-        let error = Error::retry_after(MyError(TRANSIENT_ERROR), std::time::Duration::from_secs(1));
+        let error =
+            RetryError::retry_after(MyError(TRANSIENT_ERROR), std::time::Duration::from_secs(1));
         assert!(error.source().is_none());
     }
 
     #[test]
     fn cause_permanent_error() {
-        let error = Error::permanent(MyError(PERMANENT_ERROR));
+        let error = RetryError::permanent(MyError(PERMANENT_ERROR));
         assert!(error.cause().is_none());
     }
 
     #[test]
     fn cause_transient_error() {
-        let error = Error::transient(MyError(TRANSIENT_ERROR));
+        let error = RetryError::transient(MyError(TRANSIENT_ERROR));
         assert!(error.cause().is_none());
     }
 
@@ -412,8 +415,8 @@ mod test {
     #[test]
     #[cfg(feature = "implicit_results")]
     fn from_err_permanent() {
-        let error = Error::Permanent(PERMANENT_ERROR);
-        let result: Result<i32, Error<&str>> = Err(error);
+        let error = RetryError::Permanent(PERMANENT_ERROR);
+        let result: Result<i32, RetryError<&str>> = Err(error);
         let retry_result: RetryResult<i32, &str> = result.into();
         assert_eq!(retry_result, Err(Error::Permanent(PERMANENT_ERROR)).into());
     }
@@ -421,11 +424,11 @@ mod test {
     #[test]
     #[cfg(feature = "implicit_results")]
     fn from_err_transient() {
-        let error = Error::Transient {
+        let error = RetryError::Transient {
             err: TRANSIENT_ERROR,
             retry_after: None,
         };
-        let result: Result<i32, Error<&str>> = Err(error);
+        let result: Result<i32, RetryError<&str>> = Err(error);
         let retry_result: RetryResult<i32, &str> = result.into();
         assert_eq!(
             retry_result,
@@ -497,7 +500,7 @@ mod test {
     fn partial_eq_on_ok() {
         let option = Some(42);
         let retry_result: RetryResult<i32, String> = option.into();
-        let result: Result<i32, Error<String>> = Ok(42);
+        let result: Result<i32, RetryError<String>> = Ok(42);
         assert_eq!(result, retry_result);
     }
 
@@ -506,7 +509,8 @@ mod test {
     fn partial_eq_on_err() {
         let option = None::<i32>;
         let retry_result: RetryResult<i32, String> = option.into();
-        let result: Result<i32, Error<String>> = Err(Error::transient(TRANSIENT_ERROR.to_string()));
+        let result: Result<i32, RetryError<String>> =
+            Err(RetryError::transient(TRANSIENT_ERROR.to_string()));
         assert_eq!(result, retry_result);
     }
 }
